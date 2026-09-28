@@ -13,14 +13,16 @@ server, no account. Once opened it works offline, which matters in a yard.
    with the flash on. Every hard case for the detector is a lighting case:
    the backlit top of a stack, an end angled away whose rim catches no light.
    A flash from the camera axis lights rims and bores evenly.
-2. **Detect** — finds most of the ends in about a third of a second.
+2. **Detect** — finds most of the ends in a fraction of a second on a
+   frame-filling load; a load shot from further back takes a second look,
+   about a second.
 3. **Fix the rest** — pinch to zoom, tap a bare end to add it, tap a number to
    remove it. Undo covers misfires.
 4. **Expected** — enter the docket quantity and the badge shows the difference
    as you work. Set it before Detect and, when Detect falls short of it, the
    next best candidates are shown as blue rings: tap one to count it, or leave
-   it. They are never counted on their own — reaching the docket by itself
-   would defeat the check.
+   it. Setting it after Detect offers them too. They are never counted on
+   their own — reaching the docket by itself would defeat the check.
 5. **Save** — writes a numbered JPEG you can attach to a goods-receipt.
 
 Progress is kept if you close the tab mid-count.
@@ -78,6 +80,40 @@ scored against the hand-counted photos, so they carry no number yet:
   least a fraction as strong as the ends already kept. On a synthetic
   rim-to-rim load it turned 7 misses in 48 into 1 and filled no true gap.
 
+### Measured on synthetic loads only
+
+The next round of changes was scored against a generated test set: 11 kinds of
+load — frame-filling, backlit, side-lit, cluttered with stickers and
+lettering, angled ends, bundles running off the frame, and ends from 9 to 55
+pixels across the radius — three seeds each that played no part in tuning.
+Synthetic loads are easier than photos, so read the direction, not the
+decimals — and the two hand-counted photos above have not been re-run
+against these changes yet.
+
+F1 by end size (radius at the 1600 px the loads were generated at), with the
+mean time for one Detect in desktop Chrome:
+
+| | frame-filling, r 30–55 | mid, r 16–22 | small, r 9–12 | mean F1 |
+|---|---|---|---|---|
+| before | 95.4 · 257 ms | 91.0 · 436 ms | 7.1 · 458 ms | 78.1 |
+| **after** | **96.4 · 177 ms** | **95.3 · 531 ms** | **79.1 · 1021 ms** | **93.0** |
+
+- **A second look for small ends.** The radius band was fixed to the frame,
+  so ends from a load shot from across the yard fell under it and the
+  detector saw noise — under 10% found. When the rings the first pass
+  accepts are not nearly all supported the whole way round (a ring fitted
+  across two or three small ends never is), a second pass looks again at
+  finer resolution with a band reaching down to a few pixels, and wins only
+  if it is better supported and finds nearly as many. Frame-filling loads
+  never pay for it.
+- **No false edge round the photo.** The old blur zeroed the image border,
+  which made the photo's own frame the strongest edge in the picture; it
+  took votes and a share of the edge budget. The border is now clamped.
+- **No peak cap at 700.** A big load has more ends than that.
+- **Faster, not different.** Overlap checks and the packing pass look only
+  at nearby ends (checked identical to the old all-pairs version), the vote
+  map needs no bounds checks, and ring scoring no longer allocates.
+
 To score them properly the app now keeps a count log: each saved count
 records what Detect found next to what the count ended as, in image pixels,
 and the self-test page's "Copy results" hands it back. Every corrected count
@@ -104,7 +140,7 @@ tightly packed truck the gap is wider.
 
 ## How the detector works
 
-No libraries, no model, ~200 lines in `app.js`.
+No libraries, no model, ~400 lines in `app.js`.
 
 Every edge pixel points at the centre of whatever curve it lies on, so each one
 votes along its gradient line at every plausible radius. Rims collect votes from
@@ -122,6 +158,9 @@ fully supported ring, or a dark bore with a little timber round it is enough,
 which is what keeps shadowed and angled ends without losing the background to
 false positives. Survivors are held to one size per load, and gaps that the
 packing implies are fitted last.
+
+If the ends turn out too small for the first pass, it looks again at finer
+resolution — see "Measured on synthetic loads only" above.
 
 ## Running locally
 

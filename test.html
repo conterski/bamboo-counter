@@ -66,7 +66,8 @@ works. The important one is the last section: pick the photo that failed.</p>
   <div id="sheet"><input id="expectval"><button id="sheetok"></button>
     <button id="sheetclear"></button></div>
   <input type="file" id="file"><input type="file" id="file2">
-  <button id="detect"></button><button id="undo"></button><button id="fit"></button>
+  <button id="detect"></button><button id="undo"></button><button id="clear"></button>
+  <button id="fit"></button>
   <button id="expect"></button><button id="save"></button>
 </div>
 
@@ -200,6 +201,9 @@ async function runChecks() {
         .filter(function (k) { return typeof window[k] !== 'function'; });
       if (missing.length) add('app.js parsed', 'FAIL', 'missing after load: ' + missing.join(', '));
       else add('app.js parsed', 'PASS', 'all entry points defined');
+      /* An error while app.js wires itself up leaves every function defined
+         but everything after the throw never run - it only shows up here. */
+      add('app.js started without errors', boot.length ? 'FAIL' : 'PASS', boot.join('\n'));
       res();
     };
     s.onerror = function () { add('app.js parsed', 'FAIL', 'script failed to load'); res(); };
