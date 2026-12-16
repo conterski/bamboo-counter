@@ -5,7 +5,7 @@
    few seconds. One bar of signal is worse than none: without the time limit a
    fetch that neither succeeds nor fails keeps the app on a blank screen until
    the browser gives up. */
-const CACHE = 'bamboo-counter-v12';
+const CACHE = 'bamboo-counter-v13';
 const ASSETS = ['./', 'index.html', 'style.css', 'app.js', 'test.html', 'manifest.webmanifest', 'icon.svg'];
 const NETWORK_MS = 3500;
 
@@ -32,8 +32,14 @@ self.addEventListener('fetch', e => {
     .then(m => m || caches.match('index.html'))
     .then(m => m || Promise.reject(new Error('offline and not cached')));
 
+  /* GitHub Pages lets browsers reuse a file for ten minutes without asking, which
+     would hide a fix that is already live. Revalidating makes "network first"
+     mean fresh. A page navigation keeps its own request: rebuilding it would
+     turn a server redirect into an error. */
+  const fresh = req.mode === 'navigate' ? fetch(req) : fetch(req.url, { cache: 'no-cache' });
+
   let stored = Promise.resolve();
-  const net = fetch(req).then(r => {
+  const net = fresh.then(r => {
     if (r.ok && !url.search) {
       const copy = r.clone();
       stored = caches.open(CACHE).then(c => c.put(req, copy)).catch(() => {});

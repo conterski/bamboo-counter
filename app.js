@@ -1142,11 +1142,21 @@ async function hardReset() {
   location.replace(location.pathname);
 }
 
+/* Which copy is this phone really running? The cache name is the one place the
+   version lives, so show that rather than keeping a second number in step. */
+async function showBuild() {
+  try {
+    const [name] = (await caches.keys()).filter(k => k.startsWith('bamboo-counter-'));
+    if (name) $('build').textContent = name.replace('bamboo-counter-', 'version ');
+  } catch {}
+}
+
 resize();
 if (/[?&]reset/.test(location.search)) {
   hardReset();
 } else {
   restore().catch(e => showError('Restoring the previous count failed.', e));
+  if (self.caches) addEventListener('load', showBuild);
   if ('serviceWorker' in navigator) {
     addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
   }
