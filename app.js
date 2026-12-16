@@ -67,6 +67,7 @@ function fit() {
 }
 const toImg = (px, py) => ({ x: (px - view.tx) / view.s, y: (py - view.ty) / view.s });
 
+const MIN_LABEL_R = 7;          // screen pixels: below this a number is a smear
 const clampScale = s => Math.max(0.02, Math.min(40, s));
 
 function resize() {
@@ -121,6 +122,7 @@ function paint() {
     ctx.strokeStyle = sure ? 'rgba(255,60,60,.95)' : 'rgba(70,160,255,.95)';
     ctx.stroke();
 
+    if (r < MIN_LABEL_R) continue;           // too small to hold a number: the ring will do
     const fs = Math.round(Math.max(9, Math.min(r * 0.85, 30)));
     const f = `700 ${fs}px -apple-system,system-ui,sans-serif`;
     if (f !== font) ctx.font = font = f;     // parsing a font string is not free
@@ -267,13 +269,22 @@ cv.addEventListener('wheel', e => {
   draw();
 }, { passive: false });
 
-function nearest(list, p) {
-  let hit = -1, best = 1e9;
-  for (let i = 0; i < list.length; i++) {
-    const d = Math.hypot(list[i].x - p.x, list[i].y - p.y);
-    const tol = Math.max(list[i].r, 14 / view.s);
-    if (d < tol && d < best) { best = d; hit = i; }
-  }
+/* The marker under a finger. A tap that lands inside a ring belongs to that
+   ring, the one it is nearest the centre of first; only a tap that lands in
+   no ring falls back to the nearest marker within a finger's width. Counted
+   and unsure markers compete on equal terms. Without the first rule, a zoomed
+   out view - where a finger covers three radii - hands every tap to whichever
+   counted neighbour happens to be nearest, and the ring you touched is never
+   considered. */
+function hitTest(p) {
+  const finger = 14 / view.s;
+  let hit = null, best = Infinity;
+  const consider = (list, counted) => list.forEach((m, i) => {
+    const d = Math.hypot(m.x - p.x, m.y - p.y);
+    const rank = d < m.r ? d / m.r : d < finger ? 1 + d / finger : Infinity;
+    if (rank < best) { best = rank; hit = { counted, i }; }
+  });
+  consider(pts, true); consider(unsure, false);
   return hit;
 }
 
@@ -281,12 +292,11 @@ function nearest(list, p) {
    a tap on bare photo adds one. That is the whole editing model - it matches
    how you would tick ends off with a finger, and undo covers the misfires. */
 function tap(px, py) {
-  const p = toImg(px, py);
-  const hit = nearest(pts, p), maybe = hit < 0 ? nearest(unsure, p) : -1;
+  const p = toImg(px, py), hit = hitTest(p);
   push();
-  if (hit >= 0) { pts.splice(hit, 1); buzz(12); }
-  else if (maybe >= 0) { pts.push(...unsure.splice(maybe, 1)); buzz(8); }
-  else { pts.push({ x: p.x, y: p.y, r: typicalR() }); buzz(8); }
+  if (!hit) { pts.push({ x: p.x, y: p.y, r: typicalR() }); buzz(8); }
+  else if (hit.counted) { pts.splice(hit.i, 1); buzz(12); }
+  else { pts.push(...unsure.splice(hit.i, 1)); buzz(8); }
   changed();
 }
 
@@ -305,33 +315,65 @@ function tap(px, py) {
    only kept if its rim is bare timber. Sky, render, concrete, shadow and truck
    paint all produce round-ish edges, and colour is what separates them.
 
-   It can look twice. The first pass works at a fixed resolution with a radius
-   band sized to the frame, which suits a load shot filling the frame. Shot
-   from further back, the ends shrink below that band and rings get fitted
-   across two or three small ends at once - found, but only partly supported
-   round their rim. So when the rings the first pass accepted are not nearly
-   all supported the whole way round, a second pass looks again at finer
-   resolution with a band reaching down to a few pixels. Its answer wins only
-   if it is better supported and not much smaller. Photos the first pass
-   handles never pay for the second. */
+   It can look twice, even three times. The first pass works at a fixed
+   resolution with a radius band sized to the frame, which suits a load shot
+   filling the frame. Shot from further back, the ends shrink to the bottom of
+   that band and rings get fitted across two or three of them at once - found,
+   but only partly supported round their rim. So when the rings the first pass
+   accepted are not nearly all supported the whole way round, a second pass
+   looks again at finer resolution with a wide band reaching down to a few
+   pixels. And if even that leaves the rings poorly supported, the ones that
+   were supported all the way round say how big an end is in this photo, and a
+   third pass searches only a narrow band around that size, which stops
+   neighbours and bores being mistaken for rims. The wide pass replaces the
+   first only if its rings are better supported and it finds nearly as many;
+   the narrow pass, which knows the most, replaces whatever came before only
+   if it finds at least as many ends - when the size was misjudged it finds
+   far fewer, and gets nowhere. Photos the first pass handles never pay for
+   the others. */
 const DETECT_SIDE = 1200;      // first pass resolution, long side
-const FINE_SIDE = 2000;        // second pass: bounded, since memory on a phone is
+const FINE_SIDE = 2000;        // later passes: bounded, since memory on a phone is
 const COV_OK = 0.93;           // mean ring support that needs no second look
-const FINE_KEEP = 0.95;        // second pass may find this much less and still win
+const FINE_KEEP = 0.95;        // the wide pass may find this much less and still win
+const SIZE_COV = 0.75;         // a ring this well supported speaks for the end size
+const SIZE_MIN_RINGS = 8;      // ...but only once there are this many to agree
+const TARGET_R = 20;           // the narrow pass resamples so an end is about this big
+const BAND_LO = 0.7, BAND_HI = 1.45;   // radius band round the measured end size
+const PEAK_FLOOR = 0.20;       // vote peaks weaker than this fraction of the strongest are noise...
+const WEAK_FLOOR = 0.12;       // ...but once the size is known, those down to here are worth offering
+const TOUCH = 2.5;             // an offered ring must lie within this many radii of a counted end
+const LOOSE_DARK = 0.15;       // narrow pass: a bore at least this much darker than its rim...
+const LOOSE_COV = 0.5;         // ...with the ring supported at least this far round...
+const LOOSE_SCORE = 0.5;       // ...and a rim at least this fraction as strong as the well-supported rings'
 
 function detectEnds(bitmap) {
   const long = Math.max(bitmap.width, bitmap.height);
   const first = scan(bitmap, Math.min(1, DETECT_SIDE / long));
-  const found = settle(first);
-  if (found.ends.length >= 5 && support(first) >= COV_OK) return found;
+  let best = { S: first, found: settle(first) };
+  const settled = () => best.found.ends.length >= 5 && support(best.S) >= COV_OK;
+  const consider = (S, narrow) => {
+    const found = settle(S), n = best.found.ends.length;
+    const wins = narrow ? found.ends.length >= n
+      : found.ends.length >= n * FINE_KEEP && support(S) > support(best.S);
+    if (wins) best = { S, found };
+    return S;
+  };
+  if (settled()) return best.found;
 
-  const sc = Math.min(1, FINE_SIDE / long), up = sc / first.P.sc;
-  const second = scan(bitmap, sc, 4, Math.max(8, first.rmin * 2 * up));
-  const fine = settle(second);
-  return fine.ends.length >= found.ends.length * FINE_KEEP && support(second) > support(first)
-    ? fine : found;
+  const fine = Math.min(1, FINE_SIDE / long);
+  const wide = consider(scan(bitmap, fine, 4, Math.max(8, first.rmin * 2 * fine / first.P.sc)));
+  const r0 = endSize(wide);                        // image pixels, 0 if unknown
+  if (r0 && !settled()) {
+    const sc = Math.min(fine, TARGET_R / r0);
+    consider(scan(bitmap, sc, r0 * sc * BAND_LO, r0 * sc * BAND_HI, true), true);
+  }
+  return best.found;
 }
 const support = S => S.ends.length ? S.ends.reduce((a, c) => a + c.cov, 0) / S.ends.length : 0;
+function endSize(S) {
+  const sure = S.ends.concat(S.rest).filter(c => c.cov >= SIZE_COV);
+  return sure.length >= SIZE_MIN_RINGS ? medianR(sure) / S.P.sc : 0;
+}
 
 /* Acceptance thresholds. Tuned against two hand-counted loads of 100 by
    measuring recall and precision, not by eye — see README. */
@@ -352,19 +394,33 @@ const accept = c => c.wood >= RIM_MIN_FRAC
   || (c.dark >= BORE_DARK_MIN && c.wood >= RIM_MIN_FRAC * 0.5);
 
 /* One pass at one scale: every candidate the vote map nominates, fitted and
-   judged. The radius band defaults to one sized to the frame. */
-function scan(bitmap, sc, lo, hi) {
+   judged. The radius band defaults to one sized to the frame.
+
+   When the band is locked to a measured end size, a round thing of exactly
+   that size with a hollow bore and a strong rim is an end whatever colour it
+   is: white and grey pipe has no tan in it for the colour test to find, and
+   the size lock is what keeps stickers and signs out. Those are let in here,
+   and only here.
+
+   The same lock lets weaker vote peaks be fitted too. They are never counted:
+   a weak peak is just as likely a cable loop or a lamp as a pipe hidden behind
+   its neighbours. They go on the unsure list, which is only ever offered to
+   the person to tap. */
+function scan(bitmap, sc, lo, hi, locked) {
   const P = planes(bitmap, sc);
   const short = Math.min(P.W, P.H);
   const rmin = lo || Math.max(5, short * 0.013);
   const rmax = Math.max(rmin + 4, hi || short * 0.075);
   const fit = ringFitter(P, rmin, rmax);
-  const ends = [], rest = [];
-  for (const [x, y] of peaks(P, vote(P, rmin, rmax), rmin * 1.25)) {
+  const fitted = [];
+  for (const [x, y, weak] of peaks(P, vote(P, rmin, rmax), rmin * 1.25, PEAK_FLOOR, locked && WEAK_FLOOR)) {
     const c = fit(x, y);
-    if (c) (accept(c) ? ends : rest).push(c);
+    if (c) { c.weak = weak; fitted.push(c); }
   }
-  return { P, rmin, fit, ends, rest };
+  const sure = locked ? fitted.filter(c => !c.weak && c.cov >= SIZE_COV) : [];
+  const bar = sure.length >= SIZE_MIN_RINGS ? median(sure, c => c.score) * LOOSE_SCORE : Infinity;
+  const judge = c => !c.weak && (accept(c) || (c.dark >= LOOSE_DARK && c.cov >= LOOSE_COV && c.score >= bar));
+  return { P, rmin, fit, judge, ends: fitted.filter(judge), rest: fitted.filter(c => !judge(c)) };
 }
 
 /* Grey, gradients and the edge threshold, at one scale. */
@@ -438,30 +494,32 @@ function vote(P, rmin, rmax) {
   return blur3(acc, W, H);
 }
 
-/* Local maxima of the vote map, strongest first, at least sep apart. */
+/* Local maxima of the vote map above a fraction of its strongest, strongest
+   first, at least sep apart. With a lower floor given, weaker ones follow,
+   marked weak. */
 const MAX_PEAKS = 6000;      // more ends than any photo can show legibly
-function peaks(P, sacc, sep) {
+function peaks(P, sacc, sep, keep, weakKeep) {
   const { W, H } = P;
   let amax = 0;
   for (let i = 0; i < sacc.length; i++) if (sacc[i] > amax) amax = sacc[i];
-  const floor = amax * 0.20;
+  const strong = amax * keep, floor = amax * (weakKeep || keep);
   const cand = [];
   for (let y = 1; y < H - 1; y++) {
     for (let x = 1, i = y * W + 1; x < W - 1; x++, i++) {
       const v = sacc[i];
       if (v < floor || v === 0) continue;
       if (v < sacc[i - 1] || v < sacc[i + 1] || v < sacc[i - W] || v < sacc[i + W]) continue;
-      cand.push([v, x, y]);
+      cand.push([v, x, y, v < strong]);
     }
   }
   cand.sort((a, b) => b[0] - a[0]);
 
   const taken = new Grid(sep), out = [];
-  for (const [, x, y] of cand) {
+  for (const [, x, y, weak] of cand) {
     if (out.length >= MAX_PEAKS) break;
     if (taken.any(x, y, sep, q => (q.x - x) ** 2 + (q.y - y) ** 2 < sep * sep)) continue;
     taken.add({ x, y });
-    out.push([x, y]);
+    out.push([x, y, weak]);
   }
   return out;
 }
@@ -535,7 +593,7 @@ function ringFitter(P, rmin, rmax) {
 
 /* Everything after the fit: overlaps, the packing prior, and what to offer as
    unsure. Coordinates come back in image pixels. */
-function settle({ P, fit, ends, rest }) {
+function settle({ P, fit, judge, ends, rest }) {
   /* Ends in one load share a size; stickers, lettering and a bystander's head
      do not. Judged against the accepted ends once there are enough of them to
      have a typical size at all. */
@@ -589,16 +647,18 @@ function settle({ P, fit, ends, rest }) {
     const d2 = (n.r * 0.4) ** 2;
     if (!spotted.any(n.x, n.y, n.r * 0.4, m => m !== n && (m.x - n.x) ** 2 + (m.y - n.y) ** 2 < d2)) continue;
     const c = fit(n.x | 0, n.y | 0, n.r * 0.75, n.r * 1.25);
-    if (c && c.score >= dim && c.cov >= COV_MIN && accept(c) && sized(c) && !clashes(c, kept)) {
+    if (c && c.score >= dim && c.cov >= COV_MIN && judge(c) && sized(c) && !clashes(c, kept)) {
       keep.push(c); kept.add(c);
     }
   }
 
   /* What did not make it, best-supported first, for the docket check to offer
-     as unsure when the count falls short. Same size and spacing rules. */
+     as unsure when the count falls short. Same size and spacing rules, and it
+     has to sit against the pile - a ring out in the yard is not a hidden end. */
+  const touches = c => kept.any(c.x, c.y, TOUCH * c.r, k => (k.x - c.x) ** 2 + (k.y - c.y) ** 2 < (TOUCH * c.r) ** 2);
   const maybe = [], maybes = new Grid(rTop);
   for (const c of rest.sort((a, b) => (b.cov + b.wood) - (a.cov + a.wood))) {
-    if (sized(c) && !clashes(c, kept) && !clashes(c, maybes)) { maybe.push(c); maybes.add(c); }
+    if (sized(c) && touches(c) && !clashes(c, kept) && !clashes(c, maybes)) { maybe.push(c); maybes.add(c); }
   }
   const toImage = c => ({ x: c.x / P.sc, y: c.y / P.sc, r: c.r / P.sc });
   return { ends: keep.map(toImage), unsure: maybe.map(toImage) };
@@ -821,9 +881,14 @@ $('errclose').addEventListener('click', () => { $('errbar').hidden = true; });
    counted until tapped - reaching the docket by itself would defeat the
    check. Runs after Detect and again whenever the docket number changes. */
 const MAX_SPARE = 300;
+/* A runner-up is dropped once a marker sits on it - one the person tapped since
+   Detect ran. The test is in image pixels, as in the detector; the tap test
+   used for fingers is in screen pixels and would swallow runners-up that are
+   merely nearby. */
+const covered = c => pts.some(p => (p.x - c.x) ** 2 + (p.y - c.y) ** 2 < (0.55 * (p.r + c.r)) ** 2);
 function offerUnsure() {
   const short = expected == null ? 0 : expected - pts.length;
-  unsure = short > 0 ? spare.filter(c => nearest(pts, c) < 0).slice(0, short) : [];
+  unsure = short > 0 ? spare.filter(c => !covered(c)).slice(0, short) : [];
 }
 
 let detecting = false;

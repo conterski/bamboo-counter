@@ -1,7 +1,7 @@
 # Bamboo Counter
 
-Count poles in a photo of a load — bamboo, timber, pipe, scaffold tube — by
-marking every visible cut end. Built for checking a delivery against the docket
+Count poles in a photo of a load — bamboo, timber, pipe, scaffold tube, PVC —
+by marking every visible cut end. Built for checking a delivery against the docket
 without unloading the truck.
 
 Runs entirely in the browser. The photo never leaves the phone: no upload, no
@@ -14,10 +14,12 @@ server, no account. Once opened it works offline, which matters in a yard.
    the backlit top of a stack, an end angled away whose rim catches no light.
    A flash from the camera axis lights rims and bores evenly.
 2. **Detect** — finds most of the ends in a fraction of a second on a
-   frame-filling load; a load shot from further back takes a second look,
-   about a second.
-3. **Fix the rest** — pinch to zoom, tap a bare end to add it, tap a number to
-   remove it. Undo covers misfires.
+   frame-filling load; a load shot from further back, or one that is not tan
+   (white and grey PVC), takes a second and a third look, about a second.
+3. **Fix the rest** — pinch to zoom, tap a bare end to add it, tap a ring to
+   remove it. Undo covers misfires. A tap belongs to the ring it lands in; only
+   a tap that lands in no ring picks the nearest one within a finger's width.
+   Numbers appear once you are zoomed in far enough to read them.
 4. **Expected** — enter the docket quantity and the badge shows the difference
    as you work. Set it before Detect and, when Detect falls short of it, the
    next best candidates are shown as blue rings: tap one to count it, or leave
@@ -90,13 +92,17 @@ Synthetic loads are easier than photos, so read the direction, not the
 decimals — and the two hand-counted photos above have not been re-run
 against these changes yet.
 
-F1 by end size (radius at the 1600 px the loads were generated at), with the
-mean time for one Detect in desktop Chrome:
+F1 by kind of load (radius at the 1600 px the loads were generated at), on the
+three seeds that played no part in tuning:
 
-| | frame-filling, r 30–55 | mid, r 16–22 | small, r 9–12 | mean F1 |
+| | frame-filling, r 30–55 | mid, r 16–22 | small, r 9–12 | pale PVC, r 16–30 |
 |---|---|---|---|---|
-| before | 95.4 · 257 ms | 91.0 · 436 ms | 7.1 · 458 ms | 78.1 |
-| **after** | **96.4 · 177 ms** | **95.3 · 531 ms** | **79.1 · 1021 ms** | **93.0** |
+| before | 96.4 | 95.3 | 79.1 | 0.6 |
+| **after** | **96.4** | **95.3** | **79.1** | **82.7** |
+
+The first three columns came from the previous round of changes (a second look
+for small ends, a border fix, a faster ring search); this round leaves them
+exactly where they were - no scene scored lower - and adds the last.
 
 - **A second look for small ends.** The radius band was fixed to the frame,
   so ends from a load shot from across the yard fell under it and the
@@ -106,6 +112,21 @@ mean time for one Detect in desktop Chrome:
   finer resolution with a band reaching down to a few pixels, and wins only
   if it is better supported and finds nearly as many. Frame-filling loads
   never pay for it.
+- **A third look, locked to the size.** The well-supported rings of the second
+  pass say how big an end is in this photo. The third pass searches only a
+  narrow band round that size. Fits stop locking onto neighbours and bores, and
+  because the size is known the colour test can be loosened - see below.
+- **White and grey pipe.** The colour test asks for tan, which is right for
+  bamboo and wrong for PVC: on pale loads the detector found nothing at all.
+  In the size-locked pass, a ring of the right size with a hollow bore clearly
+  darker than its rim, supported at least half way round, with a rim at least
+  half as strong as the well-supported rings, counts whatever colour it is.
+  Stickers and signs are solid discs, so they fail the bore test, and
+  anything the wrong size is out of the band.
+- **Offered, never counted.** The same lock lets weaker vote peaks be fitted.
+  They go on the unsure list only, and only if they touch the pile: a cable
+  loop in the yard is not a hidden end. They show as blue rings once the
+  docket number says the count is short, for a tap to confirm.
 - **No false edge round the photo.** The old blur zeroed the image border,
   which made the photo's own frame the strongest edge in the picture; it
   took votes and a share of the edge budget. The border is now clamped.
@@ -113,6 +134,29 @@ mean time for one Detect in desktop Chrome:
 - **Faster, not different.** Overlap checks and the packing pass look only
   at nearby ends (checked identical to the old all-pairs version), the vote
   map needs no bounds checks, and ring scoring no longer allocates.
+
+### A real photo: white and cream PVC on a pickup
+
+One photo of a mixed load - cream pipe in the middle, white pipe with blue
+printing on the right, about 270 by the sender's count. It exposed three
+things the synthetic loads had not.
+
+| | counted | offered as unsure |
+|---|---|---|
+| before | 247 | 13 |
+| after | 251 | 11 |
+
+The white pipe on the right was fitted correctly but rejected for having no
+tan, and every pipe in the first pass was about the bottom of the radius band,
+so its rings straddled neighbours. Both are fixed; the cream block, which was
+already good, is unchanged. Two false rings, one on the ceiling and one on the
+truck, are gone.
+
+What is left is mostly partially hidden ends tucked behind others, which are
+ambiguous by eye. A lower vote threshold reaches 271 - but a third of what it
+adds is a cable loop, a lamp or the floor, so the number matches by accident,
+not by being right. Those candidates are offered instead (set Expected to 270
+and tap the blue rings you agree with) rather than counted.
 
 To score them properly the app now keeps a count log: each saved count
 records what Detect found next to what the count ended as, in image pixels,
@@ -140,7 +184,7 @@ tightly packed truck the gap is wider.
 
 ## How the detector works
 
-No libraries, no model, ~400 lines in `app.js`.
+No libraries, no model, ~450 lines in `app.js`.
 
 Every edge pixel points at the centre of whatever curve it lies on, so each one
 votes along its gradient line at every plausible radius. Rims collect votes from
@@ -159,8 +203,9 @@ which is what keeps shadowed and angled ends without losing the background to
 false positives. Survivors are held to one size per load, and gaps that the
 packing implies are fitted last.
 
-If the ends turn out too small for the first pass, it looks again at finer
-resolution — see "Measured on synthetic loads only" above.
+If the rings it accepts are poorly supported it looks again, finer and then
+locked to the measured size, and the colour test is loosened in the locked
+pass — see "Measured on synthetic loads only" above.
 
 ## Running locally
 
