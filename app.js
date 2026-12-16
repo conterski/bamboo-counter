@@ -67,7 +67,7 @@ function fit() {
 }
 const toImg = (px, py) => ({ x: (px - view.tx) / view.s, y: (py - view.ty) / view.s });
 
-const MIN_LABEL_R = 7;          // screen pixels: below this a number is a smear
+const MIN_LABEL_R = 8;          // screen pixels: below this a number is a smear
 const clampScale = s => Math.max(0.02, Math.min(40, s));
 
 function resize() {
@@ -84,6 +84,32 @@ addEventListener('resize', resize);
 let frame = 0;
 function draw() {
   if (!frame) frame = requestAnimationFrame(paint);
+}
+
+/* A marker is a mark on the end, not an outline of it. Drawn at the fitted
+   ring's size, neighbouring marks touch and overlap wherever ends sit rim to
+   rim - which is everywhere in a packed load - and the numbers drown. So a
+   mark is a fraction of its ring, and never more than a fraction of the
+   distance to the nearest other mark, however crowded or badly fitted. Sizes
+   are in image pixels. */
+const MARK_SCALE = 0.6, MARK_GAP = 0.42;
+function fitMarks(list) {
+  const cell = typicalR() * 2.4, grid = new Grid(cell);
+  const at = list.map((m, i) => ({ x: m.x, y: m.y, i }));
+  at.forEach(q => grid.add(q));
+  return list.map((m, i) => {
+    let near = Infinity;
+    grid.any(m.x, m.y, cell, q => { if (q.i !== i) near = Math.min(near, Math.hypot(q.x - m.x, q.y - m.y)); return false; });
+    return Math.min(m.r * MARK_SCALE, near * MARK_GAP);
+  });
+}
+/* Sizes for what is on screen, counted then unsure; kept until either list
+   changes, so a pinch repaints without working them out again. */
+let marks = { pts: null, n: -1, unsure: null, m: -1, rad: [] };
+function markRadii() {
+  if (marks.pts !== pts || marks.n !== pts.length || marks.unsure !== unsure || marks.m !== unsure.length)
+    marks = { pts, n: pts.length, unsure, m: unsure.length, rad: fitMarks(pts.concat(unsure)) };
+  return marks.rad;
 }
 
 /* After any edit to the markers: repaint, update the badge, save. */
@@ -111,19 +137,19 @@ function paint() {
   ctx.textBaseline = 'middle';
 
   let font = '';
-  const n = pts.length;
+  const n = pts.length, rad = markRadii();
   for (let i = 0; i < n + unsure.length; i++) {
     const sure = i < n, p = sure ? pts[i] : unsure[i - n], label = sure ? i + 1 : '?';
-    const x = p.x * view.s + view.tx, y = p.y * view.s + view.ty, r = p.r * view.s;
+    const x = p.x * view.s + view.tx, y = p.y * view.s + view.ty, r = rad[i] * view.s;
     if (x < -r - 40 || y < -r - 40 || x > w + r + 40 || y > h + r + 40) continue;
 
     ctx.beginPath();
-    ctx.arc(x, y, Math.max(r * 0.92, 5), 0, 6.2832);
+    ctx.arc(x, y, Math.max(r, 3), 0, 6.2832);
     ctx.strokeStyle = sure ? 'rgba(255,60,60,.95)' : 'rgba(70,160,255,.95)';
     ctx.stroke();
 
     if (r < MIN_LABEL_R) continue;           // too small to hold a number: the ring will do
-    const fs = Math.round(Math.max(9, Math.min(r * 0.85, 30)));
+    const fs = Math.round(Math.max(9, Math.min(r * 0.9, 30)));
     const f = `700 ${fs}px -apple-system,system-ui,sans-serif`;
     if (f !== font) ctx.font = font = f;     // parsing a font string is not free
     ctx.lineWidth = Math.max(2, fs * 0.28);
@@ -277,14 +303,14 @@ cv.addEventListener('wheel', e => {
    counted neighbour happens to be nearest, and the ring you touched is never
    considered. */
 function hitTest(p) {
-  const finger = 14 / view.s;
+  const finger = 14 / view.s, rad = markRadii();
   let hit = null, best = Infinity;
-  const consider = (list, counted) => list.forEach((m, i) => {
-    const d = Math.hypot(m.x - p.x, m.y - p.y);
-    const rank = d < m.r ? d / m.r : d < finger ? 1 + d / finger : Infinity;
+  const consider = (list, counted, from) => list.forEach((m, i) => {
+    const d = Math.hypot(m.x - p.x, m.y - p.y), r = rad[from + i];
+    const rank = d < r ? d / r : d < finger ? 1 + d / finger : Infinity;
     if (rank < best) { best = rank; hit = { counted, i }; }
   });
-  consider(pts, true); consider(unsure, false);
+  consider(pts, true, 0); consider(unsure, false, pts.length);
   return hit;
 }
 
@@ -986,14 +1012,15 @@ function exportImage() {
   x.drawImage(img, 0, 0, c.width, c.height);
   x.textAlign = 'center'; x.textBaseline = 'middle';
 
+  const rad = fitMarks(pts);
   for (let i = 0; i < pts.length; i++) {
-    const p = pts[i], px = p.x * k, py = p.y * k, r = p.r * k;
+    const p = pts[i], px = p.x * k, py = p.y * k, r = rad[i] * k;
     x.beginPath();
-    x.arc(px, py, Math.max(r * 0.92, 6), 0, 6.2832);
-    x.lineWidth = Math.max(2, r * 0.07);
+    x.arc(px, py, Math.max(r, 5), 0, 6.2832);
+    x.lineWidth = Math.max(2, r * 0.1);
     x.strokeStyle = 'rgba(255,45,45,.97)';
     x.stroke();
-    const fs = Math.max(11, r * 0.82);
+    const fs = Math.max(11, r * 0.9);
     x.font = `700 ${fs}px -apple-system,system-ui,sans-serif`;
     x.lineWidth = Math.max(3, fs * 0.3);
     x.strokeStyle = 'rgba(0,0,0,.9)';

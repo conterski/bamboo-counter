@@ -5,7 +5,7 @@
    few seconds. One bar of signal is worse than none: without the time limit a
    fetch that neither succeeds nor fails keeps the app on a blank screen until
    the browser gives up. */
-const CACHE = 'bamboo-counter-v11';
+const CACHE = 'bamboo-counter-v12';
 const ASSETS = ['./', 'index.html', 'style.css', 'app.js', 'test.html', 'manifest.webmanifest', 'icon.svg'];
 const NETWORK_MS = 3500;
 
